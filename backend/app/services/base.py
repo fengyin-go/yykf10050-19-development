@@ -1,4 +1,9 @@
-"""模块服务基类：共享查询、登记、动作和统计骨架，业务差异留在各模块文件。"""
+"""模块服务基类：共享查询、登记、动作和统计骨架，业务差异留在各模块文件。
+
+列表统一经由 `filter_rows` 过滤，子类可以覆盖它以支持集合筛选（如风险等级多选）。
+参与复核领用的模块会覆盖 `claim_status` / `_filter_claim_scope`，让每条结果都带上
+「合同」或「评估依据」的类别与「等候领用」或「已经领用」的领取状态。
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -9,12 +14,61 @@ from app.store import store
 class BaseModuleService:
     MODULE = ""
     ENTITY = ""
+    ENTITY_KIND = ""
     LIST_FIELDS: list[str] = []
     REQUIRED_FIELDS: list[str] = []
     STATUS_ORDER: list[str] = []
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    CLAIM_STATUS_FIELD = "领取状态"
+    CLAIM_WAITING = "等候领用"
+    CLAIM_TAKEN = "已经领用"
+    CLAIM_SCOPE_FIELD = ""
+
+    def kind(self) -> str:
+        return self.ENTITY_KIND or self.ENTITY
+
+    def filter_rows(
+        self, rows: list[dict[str, Any]], filters: dict[str, str]
+    ) -> list[dict[str, Any]]:
+        for field, expected in filters.items():
+            if field == "kind":
+                if expected == self.kind():
+                    continue
+                rows = []
+            elif field == "waiting":
+                rows = [
+                    row for row in rows
+                    if self.claim_status(row) == (self.CLAIM_WAITING if expected in ("1", "true") else self.CLAIM_TAKEN)
+                ]
+            elif self.CLAIM_SCOPE_FIELD and field == self.CLAIM_SCOPE_FIELD:
+                rows = self._filter_claim_scope(rows, expected)
+            elif field == "风险等级":
+                wanted = {value.strip() for value in expected.split(",") if value.strip()}
+                rows = [
+                    row for row in rows
+                    if not wanted or str(row.get(field, "")) in wanted
+                ]
+            elif field == self.CLAIM_STATUS_FIELD:
+                rows = [
+                    row for row in rows
+                    if self.claim_status(row) == expected
+                ]
+            elif field in self.LIST_FIELDS:
+                rows = [
+                    row for row in rows
+                    if expected.casefold() in str(row.get(field, "")).casefold()
+                ]
+        return rows
+
+    def _filter_claim_scope(self, rows, expected):
+        """复核范围筛选：等待领用的按范围本身命中，已经领用的再比对原合同。"""
+        return rows
+
+    def claim_status(self, row: dict[str, Any]) -> str:
+        """默认没有领取记录：按持久化字段给出领取状态。"""
+        return row.get(self.CLAIM_STATUS_FIELD) or self.CLAIM_WAITING
 
     def list_entries(
         self,
@@ -26,12 +80,7 @@ class BaseModuleService:
         size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
         rows = list(store.rows(self.MODULE))
-        for field, expected in (filters or {}).items():
-            if field in self.LIST_FIELDS:
-                rows = [
-                    row for row in rows
-                    if expected.casefold() in str(row.get(field, "")).casefold()
-                ]
+        rows = self.filter_rows(rows, filters or {})
         if keyword and self.LIST_FIELDS:
             field = self.LIST_FIELDS[0]
             rows = [row for row in rows if keyword.casefold() in str(row.get(field, "")).casefold()]
@@ -41,8 +90,17 @@ class BaseModuleService:
         start = (page - 1) * size
         return rows[start:start + size], total
 
+    def decorate(self, row: dict[str, Any]) -> dict[str, Any]:
+        """列表/详情统一补上业务对象类别和领取状态，不改动持久化记录。"""
+        view = dict(row)
+        view["kind"] = self.kind()
+        if self.CLAIM_STATUS_FIELD in row or self.claim_status(row):
+            view[self.CLAIM_STATUS_FIELD] = self.claim_status(row)
+        return view
+
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
-        return store.find(self.MODULE, entry_id)
+        entry = store.find(self.MODULE, entry_id)
+        return self.decorate(entry) if entry else None
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         with store.edit(self.MODULE):
@@ -112,3 +170,4 @@ class BaseModuleService:
 
     def after_action(self, entry, action):
         pass
+

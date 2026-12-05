@@ -22,6 +22,8 @@ from app.services.penalty import PenaltyService
 from app.services.history import HistoryService
 from app.services.batch import BatchService
 from app.services.report import ReportService
+from app.services.review_claim import ClaimRecordService
+from app.services.reviewer import ReviewerService
 
 SERVICES: dict[str, BaseModuleService] = {
     "contract": ContractService(),
@@ -29,6 +31,8 @@ SERVICES: dict[str, BaseModuleService] = {
     "risk_model": RiskModelService(),
     "risk_result": RiskResultService(),
     "review": ReviewService(),
+    "review_claim": ClaimRecordService(),
+    "reviewer": ReviewerService(),
     "template": TemplateService(),
     "gap": GapService(),
     "party": PartyService(),
